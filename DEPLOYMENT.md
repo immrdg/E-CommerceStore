@@ -21,6 +21,47 @@ frontend address, so no public IP is baked into the build. `/live` returns "Fron
 `/status/{user,products,cart,orders}` show each backend's sample response (e.g. `User Service Running`).
 Each backend also has JSON on `/health`.
 
+## Architecture diagram
+
+```mermaid
+flowchart LR
+    user([User / Browser])
+    hub[(Docker Hub<br/>dgireesh21/ecommerce-*)]
+    tg["Terragrunt + Terraform<br/>(modules/app-stack)"]
+
+    subgraph vpc["AWS us-east-1 · VPC 10.0.0.0/16 · Public subnet 10.0.1.0/24 · Internet Gateway"]
+        subgraph ec2["EC2 Ubuntu 22.04 · Security group: 80/3000 public, 3001-3004 internal only"]
+            fe["frontend (React + nginx)<br/>:80 / :3000"]
+            subgraph net["Docker network: ecommerce-net"]
+                us["user-service :3001"]
+                ps["product-service :3002"]
+                cs["cart-service :3003"]
+                os["order-service :3004"]
+                mongo[("MongoDB 6 :27017")]
+            end
+        end
+    end
+
+    tg -- "terragrunt apply" --> vpc
+    hub -. "docker pull via user-data" .-> ec2
+    user -- "HTTP :80" --> fe
+    fe -- "/api/auth, /api/users" --> us
+    fe -- "/api/products, /api/categories" --> ps
+    fe -- "/api/cart" --> cs
+    fe -- "/api/orders, /api/payments" --> os
+    cs -- "product lookup" --> ps
+    os -- "cart + stock" --> cs
+    us --> mongo
+    ps --> mongo
+    cs --> mongo
+    os --> mongo
+```
+
+![Architecture diagram](docs/architecture.png)
+
+Only the frontend is exposed to the internet. nginx routes `/api/*` to the backends over the
+Docker network, and the backends call each other by container name.
+
 ## Terraform layout (Terragrunt)
 ```
 infrastructure/terraform/
@@ -57,6 +98,41 @@ To add a region or environment, copy a directory and edit `inputs`. Requires `te
 ## Verification
 - Browser: `http://<public_ip>` shows the store. `/live` returns "Frontend is Live"; `/status/user` etc. return `... Service Running`.
 - On the instance (if SSH is enabled): `docker ps`, `cat /var/log/user-data.log`.
+
+## Run `docker ps` on the EC2 instance
+
+SSH is closed by default. Allow your IP by setting `ssh_cidr` in the `inputs` block of
+`terragrunt.hcl` and applying:
+
+```hcl
+ssh_cidr = "<your-public-ip>/32"   # curl -s ifconfig.me
+```
+
+No EC2 key pair is needed. Use EC2 Instance Connect: generate a temporary key, push its public
+half to the instance, then SSH within 60 seconds. The private key stays on your machine and
+nothing is stored in Terraform.
+
+```bash
+ssh-keygen -t ed25519 -N "" -f /tmp/ec2key
+aws ec2-instance-connect send-ssh-public-key \
+  --instance-id <instance_id> --instance-os-user ubuntu \
+  --ssh-public-key file:///tmp/ec2key.pub --region <region>
+ssh -i /tmp/ec2key ubuntu@<public_ip>
+```
+
+On the instance (`sudo` is required for docker):
+
+```bash
+sudo docker ps
+sudo docker logs user-service
+sudo tail -n 30 /var/log/user-data.log
+```
+
+Repeat the `send-ssh-public-key` command before each new session. When done, set `ssh_cidr`
+back to `null`, run `terragrunt apply`, and delete `/tmp/ec2key*`.
+
+Alternatively, in the console: EC2 > Instances > Connect > EC2 Instance Connect (requires port 22
+open to the AWS range for the region, e.g. `18.206.107.24/29` for us-east-1).
 
 ## Assumptions
 - Images are built for `linux/amd64` (the EC2 architecture), so builds on Apple Silicon work.

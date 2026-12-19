@@ -13,7 +13,7 @@ inputs = {
   instance_type      = "t3.small"
   image_tag          = "latest"
   # dockerhub_user   = "<your-dockerhub-user>"  # or: export TF_VAR_dockerhub_user=...
-  # ssh_cidr         = "1.2.3.4/32"
+  # ssh_cidr         = "<your-public-ip>/32"
   tags = {
     Project     = "ecommerce"
     Environment = "dev"

@@ -14,6 +14,47 @@ Frontend (React) → API Gateway → Microservices
                                     └── Order Service (3004)
 ```
 
+### AWS Deployment Architecture
+
+```mermaid
+flowchart LR
+    user([User / Browser])
+    hub[(Docker Hub<br/>dgireesh21/ecommerce-*)]
+    tg["Terragrunt + Terraform<br/>(modules/app-stack)"]
+
+    subgraph vpc["AWS us-east-1 · VPC 10.0.0.0/16 · Public subnet 10.0.1.0/24 · Internet Gateway"]
+        subgraph ec2["EC2 Ubuntu 22.04 · Security group: 80/3000 public, 3001-3004 internal only"]
+            fe["frontend (React + nginx)<br/>:80 / :3000"]
+            subgraph net["Docker network: ecommerce-net"]
+                us["user-service :3001"]
+                ps["product-service :3002"]
+                cs["cart-service :3003"]
+                os["order-service :3004"]
+                mongo[("MongoDB 6 :27017")]
+            end
+        end
+    end
+
+    tg -- "terragrunt apply" --> vpc
+    hub -. "docker pull via user-data" .-> ec2
+    user -- "HTTP :80" --> fe
+    fe -- "/api/auth, /api/users" --> us
+    fe -- "/api/products, /api/categories" --> ps
+    fe -- "/api/cart" --> cs
+    fe -- "/api/orders, /api/payments" --> os
+    cs -- "product lookup" --> ps
+    os -- "cart + stock" --> cs
+    us --> mongo
+    ps --> mongo
+    cs --> mongo
+    os --> mongo
+```
+
+![Architecture diagram](docs/architecture.png)
+
+Only the frontend is exposed to the internet. nginx routes `/api/*` to the backends over the
+Docker network, and the backends call each other by container name.
+
 ## 🔧 Technology Stack
 
 ### Backend
@@ -298,20 +339,100 @@ curl http://localhost:3002/api/categories
 5. **Monitoring**: Add logging and monitoring solutions
 6. **Security**: Implement rate limiting, CORS, and other security measures
 
-### Docker Deployment (Future Enhancement)
+### Docker and AWS Deployment (Terraform + Terragrunt)
 
-Each service can be containerized with Docker:
+The 5 services are containerized and deployed to one EC2 instance. Full details are in
+[DEPLOYMENT.md](DEPLOYMENT.md).
 
-```dockerfile
-# Example Dockerfile for a service
-FROM node:16-alpine
-WORKDIR /app
-COPY package*.json ./
-RUN npm install --production
-COPY . .
-EXPOSE 3001
-CMD ["npm", "start"]
+```bash
+# 1. Build and push images (needs `docker login`)
+export DOCKERHUB_USER=<your-user>
+./scripts/build-push.sh --push
+
+# 2. Provision the infrastructure and deploy the containers
+cd infrastructure/terraform/environments/dev/us-east-1
+export AWS_PROFILE=<profile> TF_VAR_dockerhub_user=$DOCKERHUB_USER
+terragrunt apply            # prints frontend_url, public_ip, public_dns
+
+# 3. Load sample products
+node scripts/seed-products.js http://<public_ip>
 ```
+
+Layout: `infrastructure/terraform/modules/app-stack` (VPC, subnet, security group, EC2 + user-data),
+`infrastructure/terraform/environments/{env}/{region}/terragrunt.hcl` (per-environment `inputs`).
+
+#### Run `docker ps` on the EC2 instance
+
+SSH is closed by default. Allow your IP by setting `ssh_cidr` in the `inputs` block of
+`terragrunt.hcl` and applying:
+
+```hcl
+ssh_cidr = "<your-public-ip>/32"   # curl -s ifconfig.me
+```
+
+No EC2 key pair is needed. Use EC2 Instance Connect: generate a temporary key, push its public
+half to the instance, then SSH within 60 seconds. The private key stays on your machine and
+nothing is stored in Terraform.
+
+```bash
+ssh-keygen -t ed25519 -N "" -f /tmp/ec2key
+aws ec2-instance-connect send-ssh-public-key \
+  --instance-id <instance_id> --instance-os-user ubuntu \
+  --ssh-public-key file:///tmp/ec2key.pub --region <region>
+ssh -i /tmp/ec2key ubuntu@<public_ip>
+```
+
+On the instance (`sudo` is required for docker):
+
+```bash
+sudo docker ps
+sudo docker logs user-service
+sudo tail -n 30 /var/log/user-data.log
+```
+
+Repeat the `send-ssh-public-key` command before each new session. When done, set `ssh_cidr`
+back to `null`, run `terragrunt apply`, and delete `/tmp/ec2key*`.
+
+Alternatively, in the console: EC2 > Instances > Connect > EC2 Instance Connect (requires port 22
+open to the AWS range for the region, e.g. `18.206.107.24/29` for us-east-1).
+
+#### Clean up
+
+```bash
+terragrunt destroy
+```
+
+## 📸 Deployment Walkthrough (Screenshots)
+
+### 1. Dockerfiles, local images and Docker Hub
+![Dockerfiles](docs/screenshots/DockerFilesList.png)
+![Docker images](docs/screenshots/DockerImages.png)
+![Docker Hub repositories](docs/screenshots/DockerHubRepos.png)
+
+### 2. Terraform plan (7 resources)
+![Plan 1](docs/screenshots/terragrunt-plan-1.png)
+![Plan 2](docs/screenshots/terragrunt-plan-2.png)
+![Plan 3](docs/screenshots/terragrunt-plan-3.png)
+![Plan 4](docs/screenshots/terragrunt-plan-4.png)
+![Plan 5](docs/screenshots/terragrunt-plan-5.png)
+![Plan 6](docs/screenshots/terragrunt-plan-6.png)
+
+### 3. Apply output, VPC and security group
+![Terragrunt output](docs/screenshots/terragrunt-output.png)
+![VPC](docs/screenshots/Vpc.png)
+![EC2 networking and security group](docs/screenshots/Ec2NetworkSecurity.png)
+
+### 4. EC2 with Docker and user-data
+![EC2 user-data](docs/screenshots/Ec2UserData.png)
+![user-data log](docs/screenshots/user-data-log.png)
+![docker ps on EC2](docs/screenshots/DockerPs.png)
+
+### 5. Public access and end-to-end flow
+![Home page](docs/screenshots/AppHome.png)
+![Products](docs/screenshots/ProductsPage.png)
+![Add to cart](docs/screenshots/AddToCart.png)
+![Cart](docs/screenshots/Cart.png)
+![Order confirmation](docs/screenshots/OrderComfirmation.png)
 
 ## 🤝 Contributing
 

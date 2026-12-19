@@ -16,6 +16,9 @@ run_backend() { # name port db
   docker run -d --name $1 --restart unless-stopped --network ecommerce-net \
     -p $2:$2 -e PORT=$2 -e JWT_SECRET="$(openssl rand -hex 24)" \
     -e MONGODB_URI=mongodb://mongo:27017/$3 \
+    -e USER_SERVICE_URL=http://user-service:3001 \
+    -e PRODUCT_SERVICE_URL=http://product-service:3002 \
+    -e CART_SERVICE_URL=http://cart-service:3003 \
     ${dockerhub_user}/ecommerce-$1:${image_tag}
 }
 run_backend user-service    3001 ecommerce_users
