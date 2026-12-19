@@ -433,6 +433,7 @@ terragrunt destroy
 ![Add to cart](docs/screenshots/AddToCart.png)
 ![Cart](docs/screenshots/Cart.png)
 ![Order confirmation](docs/screenshots/OrderComfirmation.png)
+![Order details](docs/screenshots/OrderDetails.png)
 
 ## 🤝 Contributing
 
